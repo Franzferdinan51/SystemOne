@@ -167,7 +167,9 @@ def test_route_decision_picks_valid_registry_model():
     assert route["model_id"] in {c["model_id"] for c in cands}
     assert route["tier"] in {"edge", "base"}
     assert isinstance(route["rationale"], str) and len(route["rationale"]) > 20
-    assert route["model_id"] in route["rationale"]  # rationale names the pick
+    # P0-3: the rationale names the tier decision, never a model pick.
+    assert route["tier"] in route["rationale"]
+    assert route["model_id"] not in route["rationale"]
     assert 0.0 < route["confidence"] <= 1.0
     assert abs(sum(route["probabilities"].values()) - 1.0) < 1e-9
     assert route["cost_bias"] == "balanced"
@@ -260,7 +262,8 @@ def test_routing_table(task, bias, expected):
     cands = candidates_from_registry(load_registry())
     route = route_decision(StubEngine(), task, cands, bias)
     assert route["tier"] == expected, route["rationale"]
-    assert route["model_id"] in route["rationale"]
+    # P0-3: rationale carries the tier, not a model name.
+    assert route["model_id"] not in route["rationale"]
     assert abs(sum(route["probabilities"].values()) - 1.0) < 1e-9
 
 
@@ -459,7 +462,7 @@ def test_resolve_candidates_env_override(monkeypatch):
     assert _resolve_candidates(None) == MODEL_CANDIDATES
 
 
-# -- sort / fallbacks / explore (OpenRouter-style controls) ----------------
+# -- P0-3: no model ranking / fallbacks / exploration on routes ---
 
 
 def _rich_registry():
@@ -484,60 +487,45 @@ def _rich_candidates():
     return candidates_from_registry(_rich_registry())
 
 
-def test_route_sort_orders_ranked_models():
-    by_cost = route_decision(StubEngine(), "triage this ticket",
-                             _rich_candidates(), "balanced",
-                             scoring=_rich_scoring(), sort="cost")
-    costs = [m["cost"] for m in by_cost["ranked_models"]]
-    assert costs == sorted(costs)
-    assert by_cost["ranked_models"][0]["model_id"] == "cheap-1"
-    by_lat = route_decision(StubEngine(), "triage this ticket",
-                            _rich_candidates(), "balanced",
-                            scoring=_rich_scoring(), sort="latency")
-    lats = [m["latency_ms_p50"] for m in by_lat["ranked_models"]]
-    assert lats == sorted(lats)
-    by_qual = route_decision(StubEngine(), "triage this ticket",
-                             _rich_candidates(), "balanced",
-                             scoring=_rich_scoring(), sort="quality")
-    quals = [m["quality"] for m in by_qual["ranked_models"]]
-    assert quals == sorted(quals, reverse=True)
-    # default utility sort still works
-    by_util = route_decision(StubEngine(), "triage this ticket",
-                             _rich_candidates(), "balanced",
-                             scoring=_rich_scoring())
-    assert len(by_util["ranked_models"]) == 3
+def test_route_carries_no_ranked_models():
+    # P0-3: whatever the sort parameter, a route never carries a model
+    # ranking — the decision surface is tier/effort/tools/plans only.
+    cands = candidates_from_registry(load_registry())
+    for sort in ("utility", "cost", "latency", "quality"):
+        route = route_decision(
+            StubEngine(), "write a quicksort in Python", cands, "balanced",
+            scoring={"registry": load_registry(), "sort": sort})
+        assert "ranked_models" not in route
+        assert route["tier"] in {"economy", "balanced", "heavy"}
 
 
-def test_route_fallbacks_exclude_winner():
-    route = route_decision(StubEngine(), "triage this ticket",
-                           _rich_candidates(), "balanced",
-                           scoring=_rich_scoring())
-    assert len(route["fallbacks"]) == 2
-    assert route["model_id"] not in route["fallbacks"]
-    assert route["explored"] is False
-    route = route_decision(StubEngine(), "triage this ticket",
-                           _rich_candidates(), "balanced",
-                           scoring=_rich_scoring(), fallbacks=0)
+def test_route_fallbacks_always_empty():
+    # P0-3: model fallbacks were struck with the ranking — a route
+    # never names alternate main models.
+    cands = candidates_from_registry(load_registry())
+    route = route_decision(
+        StubEngine(), "write a quicksort in Python", cands, "balanced",
+        scoring={"registry": load_registry()}, fallbacks=3)
     assert route["fallbacks"] == []
+    assert route["explored"] is False
 
 
-def test_route_explore_is_deterministic_with_rng():
-    import random
-
-    mk = lambda seed: route_decision(
-        StubEngine(), "triage this ticket", _rich_candidates(), "balanced",
-        scoring=_rich_scoring(), explore=1.0, rng=random.Random(seed))
-    first, second = mk(0), mk(0)
-    assert first["model_id"] == second["model_id"] == "cheap-1"
-    assert first["explored"] is True
-    assert "Exploration roll" in first["rationale"]
-    assert first["tier"] == "economy"
-    assert first["model_id"] in [m["model_id"]
-                                 for m in first["ranked_models"][:3]]
-    # a roll that keeps the winner still notes it, without flagging
-    kept = mk(7)
-    assert kept["explored"] is False
-    assert "Exploration roll" in kept["rationale"]
+def test_route_explore_never_swaps_the_tier_model():
+    # P0-3: exploration no longer exists as a model swap. Even with
+    # explore=1.0 and a seeded rng, the route keeps the tier the
+    # classifier chose and that tier's registry model.
+    import random as _random
+    cands = candidates_from_registry(load_registry())
+    base = route_decision(
+        StubEngine(), "write a quicksort in Python", cands, "balanced",
+        scoring={"registry": load_registry()})
+    rolled = route_decision(
+        StubEngine(), "write a quicksort in Python", cands, "balanced",
+        scoring={"registry": load_registry()},
+        explore=1.0, rng=_random.Random(7))
+    assert rolled["explored"] is False
+    assert rolled["tier"] == base["tier"]
+    assert rolled["model_id"] == base["model_id"]
 
 
 def test_route_decision_rejects_bad_controls():

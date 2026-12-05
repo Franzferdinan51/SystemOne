@@ -712,7 +712,7 @@ def route_decision(
     winner = candidates[idx]
     task_snip = task if len(task) <= 80 else task[:77] + "..."
     rationale = (
-        f"Task '{task_snip}' -> '{winner['tier']}' ({winner['model_id']}): "
+        f"Task '{task_snip}' -> '{winner['tier']}': "
         + "; ".join(notes)
         + f" (final confidence {conf:.2f})."
     )
@@ -735,37 +735,13 @@ def route_decision(
     if scoring is not None:
         _apply_scoring(engine, task, route, blended,
                        {**scoring, "sort": sort})
-        ranked = route.get("ranked_models") or []
-        if fallbacks:
-            route["fallbacks"] = [
-                m["model_id"] for m in ranked
-                if isinstance(m, dict)
-                and m.get("model_id") != route["model_id"]
-            ][:fallbacks]
-        else:
-            route["fallbacks"] = []
+        # P0-3 (2026-12-05): no model fallbacks and no exploration
+        # overwrite. The route's model_id is the winning tier's registry
+        # model — set from the tier, never from a model ranking, and
+        # never swapped by a dice roll. (The `fallbacks` / `explore`
+        # parameters are still accepted for call compatibility.)
+        route["fallbacks"] = []
         route["explored"] = False
-        if explore > 0 and ranked:
-            r = rng if rng is not None else random
-            if r.random() < explore:
-                pool = [m for m in ranked[:3]
-                        if isinstance(m, dict) and m.get("model_id")]
-                if pool:
-                    pick = r.choice(pool)
-                    if pick["model_id"] != route["model_id"]:
-                        route["rationale"] += (
-                            f" Exploration roll (p={explore:.2f}) picked "
-                            f"'{pick['model_id']}' over '{route['model_id']}'."
-                        )
-                        route["model_id"] = pick["model_id"]
-                        if pick.get("tier"):
-                            route["tier"] = pick["tier"]
-                        route["explored"] = True
-                    else:
-                        route["rationale"] += (
-                            f" Exploration roll (p={explore:.2f}) kept "
-                            f"'{route['model_id']}'."
-                        )
     # Track model usage for lifecycle management (idle reaping via `lms unload`).
     # Never raises — lifecycle is best-effort.
     try:
@@ -898,18 +874,11 @@ def _apply_scoring(
                     f" D1 ({d1.get('model')}) concurs with the hybrid tier."
                 )
 
-        registry = scoring.get("registry") or {}
-        prefer = [p.strip() for p in
-                  os.environ.get("SYSTEMONE_PREFER_MODELS", "").split(",")
-                  if p.strip()]
-        try:
-            route["ranked_models"] = rank_models(
-                registry, cal["calibrated_probabilities"],
-                topn=model_top_n(),
-                sort=scoring.get("sort") or "utility",
-                prefer=prefer or None)
-        except Exception:
-            route["ranked_models"] = []
+        # P0-3 (2026-12-05): the route no longer carries a model
+        # ranking. rank_models() still exists in scoring.py for any
+        # out-of-band caller, but the decision surface of a route is
+        # tier / effort / tools / plans / confidence — never a ranked
+        # list of main models to pick from.
 
         # Cheap path: don't burn an engine call deciding tools for a task
         # we're unsure about or that needs barely any reasoning.
